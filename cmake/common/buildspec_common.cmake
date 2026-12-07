@@ -46,6 +46,27 @@ function(_check_deps_version version)
   return(PROPAGATE found CMAKE_PREFIX_PATH)
 endfunction()
 
+# _build_obs_studio_config: Build libobs and obs-frontend-api in one configuration. The output stays quiet unless the
+# build fails, then its end (where the build tool lists the errors) is shown.
+function(_build_obs_studio_config config)
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build build_${arch} --target obs-frontend-api --config ${config} --parallel
+    WORKING_DIRECTORY "${dependencies_dir}/${_obs_destination}"
+    RESULT_VARIABLE _process_result
+    OUTPUT_VARIABLE _process_output
+    ERROR_VARIABLE _process_output
+  )
+
+  if(NOT _process_result EQUAL 0)
+    string(LENGTH "${_process_output}" _output_length)
+    if(_output_length GREATER 12000)
+      math(EXPR _output_start "${_output_length} - 12000")
+      string(SUBSTRING "${_process_output}" ${_output_start} -1 _process_output)
+    endif()
+    message(FATAL_ERROR "Build ${label} (${config} - ${arch}) failed (${_process_result}):\n${_process_output}")
+  endif()
+endfunction()
+
 # _setup_obs_studio: Create obs-studio build project, then build libobs and obs-frontend-api
 function(_setup_obs_studio)
   if(NOT libobs_DIR)
@@ -77,24 +98,12 @@ function(_setup_obs_studio)
   message(STATUS "Configure ${label} (${arch}) - done")
 
   message(STATUS "Build ${label} (Debug - ${arch})")
-  execute_process(
-    COMMAND "${CMAKE_COMMAND}" --build build_${arch} --target obs-frontend-api --config Debug --parallel
-    WORKING_DIRECTORY "${dependencies_dir}/${_obs_destination}"
-    RESULT_VARIABLE _process_result
-    COMMAND_ERROR_IS_FATAL ANY
-    OUTPUT_QUIET
-  )
+  _build_obs_studio_config(Debug)
   message(STATUS "Build ${label} (Debug - ${arch}) - done")
 
   message(STATUS "Build ${label} (Release - ${arch})")
-  execute_process(
-    COMMAND "${CMAKE_COMMAND}" --build build_${arch} --target obs-frontend-api --config Release --parallel
-    WORKING_DIRECTORY "${dependencies_dir}/${_obs_destination}"
-    RESULT_VARIABLE _process_result
-    COMMAND_ERROR_IS_FATAL ANY
-    OUTPUT_QUIET
-  )
-  message(STATUS "Build ${label} (Reelase - ${arch}) - done")
+  _build_obs_studio_config(Release)
+  message(STATUS "Build ${label} (Release - ${arch}) - done")
 
   message(STATUS "Install ${label} (${arch})")
   execute_process(
