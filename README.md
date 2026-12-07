@@ -79,18 +79,12 @@ Example:
 
 ## Clang format fix
 
-`build-aux/run-clang-format`, `run-gersemi` and `run-swift-format` must be stored as symlinks to
-`.run-format.zsh` (the script picks the formatter from the name it is called by). On Windows they are
-checked out as small text files containing `.run-format.zsh`; if they are ever committed as regular
-files, CI fails with `.run-format.zsh: not found`. Restore them with:
+In the OBS plugin template, `build-aux/run-clang-format`, `run-gersemi` and `run-swift-format` are symlinks
+to `.run-format.zsh`. Git on Windows writes symlinks as text files, and once those were committed CI failed
+with `.run-format.zsh: not found`. Here they are small shell scripts that run `.run-format.zsh` with the
+right formatter instead, so do not replace them with the template's symlinks.
 
-```bash
-for f in run-clang-format run-gersemi run-swift-format; do
-  git update-index --cacheinfo 120000,$(printf '.run-format.zsh' | git hash-object -w --stdin),build-aux/$f
-done
-```
-
-Other scripts only need the executable bit:
+The scripts only need the executable bit:
 
 ```bash
 git update-index --chmod=+x .github/scripts/build-macos
@@ -112,6 +106,9 @@ git update-index --chmod=+x .github/scripts/utils.zsh/setup_ubuntu
 git update-index --chmod=+x .github/scripts/utils.zsh/set_loglevel
 
 git update-index --chmod=+x build-aux/.run-format.zsh
+git update-index --chmod=+x build-aux/run-clang-format
+git update-index --chmod=+x build-aux/run-gersemi
+git update-index --chmod=+x build-aux/run-swift-format
 
 git update-index --chmod=+x build-aux/.functions/log_debug
 git update-index --chmod=+x build-aux/.functions/log_error
