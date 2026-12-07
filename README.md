@@ -6,6 +6,7 @@ Better Screenshot enhances OBS by allowing flexible screenshot formats, compress
 - Captures the program output straight from the OBS renderer (no temporary PNG, nothing blocks the UI)
 - Save as PNG, JPG or WebP with a quality setting for the lossy formats
 - Save to a custom folder or next to your recordings, named with your OBS filename formatting
+- Put the game in the file name with `%TITLE` (window title) or `%EXECUTABLE` (e.g. `eldenring.exe`) in the filename prefix, taken from the Game or Window Capture shown in the program output; `%SCENE` and `%COLLECTION` work too
 - Copy the screenshot to the clipboard
 - Upload to a Discord webhook, optionally in a different format than the local file
 - Single hotkey ("Better Screenshot: Capture Screenshot"), configured in OBS → Settings → Hotkeys

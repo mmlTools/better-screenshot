@@ -36,6 +36,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSslConfiguration>
 #include <QSslSocket>
@@ -80,9 +81,170 @@ QString recordingFolder()
 	return path ? QString::fromUtf8(path) : QString();
 }
 
+/* The window a capture source is hooked to. */
+struct HookedWindow {
+	QString title;
+	QString executable;
+	bool isGameCapture = false;
+};
+
+/* Asks a game, window or (Linux) X window capture source which window it is
+ * capturing, through the "get_hooked" procedure those sources provide. */
+bool queryHookedWindow(obs_source_t *source, HookedWindow &out)
+{
+	const char *id = obs_source_get_unversioned_id(source);
+	if (!id)
+		return false;
+
+	const bool game = strcmp(id, "game_capture") == 0;
+	if (!game && strcmp(id, "window_capture") != 0 && strcmp(id, "xcomposite_input") != 0)
+		return false;
+
+	proc_handler_t *ph = obs_source_get_proc_handler(source);
+	if (!ph)
+		return false;
+
+	calldata_t cd = {};
+	bool hooked = false;
+
+	if (proc_handler_call(ph, "get_hooked", &cd) && calldata_bool(&cd, "hooked")) {
+		/* Windows sources report "title" and "executable"; the Linux one
+		 * reports "name" and only the window class. */
+		const char *title = calldata_string(&cd, "title");
+		if (!title || !*title)
+			title = calldata_string(&cd, "name");
+
+		const char *executable = calldata_string(&cd, "executable");
+		if (!executable || !*executable)
+			executable = calldata_string(&cd, "class");
+
+		out.title = QString::fromUtf8(title).trimmed();
+		out.executable = QString::fromUtf8(executable).trimmed();
+		out.isGameCapture = game;
+		hooked = !out.title.isEmpty() || !out.executable.isEmpty();
+	}
+
+	calldata_free(&cd);
+	return hooked;
+}
+
+/* The window captured by a source visible in the program output, since that
+ * is what the screenshot shows. A game capture wins over a window capture. */
+HookedWindow programHookedWindow(obs_source_t *programScene)
+{
+	HookedWindow result;
+	if (!programScene)
+		return result;
+
+	obs_source_enum_active_tree(
+		programScene,
+		[](obs_source_t *, obs_source_t *child, void *param) {
+			auto *best = static_cast<HookedWindow *>(param);
+			if (best->isGameCapture)
+				return;
+
+			HookedWindow candidate;
+			if (queryHookedWindow(child, candidate) &&
+			    ((best->title.isEmpty() && best->executable.isEmpty()) || candidate.isGameCapture))
+				*best = candidate;
+		},
+		&result);
+
+	return result;
+}
+
+/* Makes a value safe to put in a file name and in OBS's filename formatting. */
+QString fileNameSafe(QString value)
+{
+	static const QString invalid = QStringLiteral("\\/:*?\"<>|");
+	for (QChar &ch : value) {
+		if (ch.unicode() < 0x20 || invalid.contains(ch))
+			ch = QLatin1Char('_');
+	}
+
+	value = value.simplified();
+
+	constexpr qsizetype maxLength = 80;
+	if (value.size() > maxLength) {
+		value.truncate(maxLength);
+		if (value.back().isHighSurrogate())
+			value.chop(1);
+	}
+
+	while (value.endsWith(QLatin1Char('.')) || value.endsWith(QLatin1Char(' ')))
+		value.chop(1);
+
+	/* OBS's formatter turns "%%" back into a single "%". */
+	value.replace(QLatin1Char('%'), QStringLiteral("%%"));
+	return value;
+}
+
+/* Expands %TITLE, %EXECUTABLE, %SCENE and %COLLECTION (the variables of the
+ * Record Rename plugin) before OBS's own formatting runs, which would
+ * otherwise drop the "%" and leave the bare word. A variable without a value
+ * expands to nothing. */
+QString expandVariables(const QString &format)
+{
+	static const QRegularExpression pattern(QStringLiteral("%%|%(TITLE|EXECUTABLE|SCENE|COLLECTION)"));
+
+	if (!format.contains(pattern))
+		return format;
+
+	OBSSourceAutoRelease programScene = obs_frontend_get_current_scene();
+	HookedWindow window;
+	bool windowQueried = false;
+
+	QString result;
+	qsizetype last = 0;
+	bool expandedEmpty = false;
+
+	for (const QRegularExpressionMatch &match : pattern.globalMatch(format)) {
+		result += format.mid(last, match.capturedStart() - last);
+		last = match.capturedEnd();
+
+		const QString name = match.captured(1);
+		if (name.isEmpty()) {
+			result += match.captured(); /* an escaped "%%" stays for OBS */
+			continue;
+		}
+
+		if ((name == QLatin1String("TITLE") || name == QLatin1String("EXECUTABLE")) && !windowQueried) {
+			window = programHookedWindow(programScene);
+			windowQueried = true;
+		}
+
+		QString value;
+		if (name == QLatin1String("TITLE")) {
+			value = window.title;
+		} else if (name == QLatin1String("EXECUTABLE")) {
+			value = window.executable;
+		} else if (name == QLatin1String("SCENE")) {
+			value = programScene ? QString::fromUtf8(obs_source_get_name(programScene)) : QString();
+		} else {
+			BPtr<char> collection = obs_frontend_get_current_scene_collection();
+			value = QString::fromUtf8(collection.Get());
+		}
+
+		value = fileNameSafe(value);
+		expandedEmpty = expandedEmpty || value.isEmpty();
+		result += value;
+	}
+	result += format.mid(last);
+
+	/* Tidy the gap an empty variable leaves, e.g. "Screenshot  2026-...". */
+	if (expandedEmpty) {
+		static const QRegularExpression spaces(QStringLiteral(" {2,}"));
+		result.replace(spaces, QStringLiteral(" "));
+		result = result.trimmed();
+	}
+
+	return result;
+}
+
 /* Builds "<prefix> <OBS filename formatting>.<ext>" with the formatting
  * configured in the profile, exactly like the built-in screenshot, and makes
- * the name unique unless the profile allows overwriting. */
+ * the name unique unless the profile allows overwriting. Both parts may use
+ * the variables expandVariables() handles. */
 QString buildFileName(const QString &prefix, const QString &ext, const QDir &dir)
 {
 	config_t *config = obs_frontend_get_profile_config();
@@ -96,6 +258,9 @@ QString buildFileName(const QString &prefix, const QString &ext, const QDir &dir
 		format += QLatin1Char(' ');
 	format += (formatting && *formatting) ? QString::fromUtf8(formatting)
 					      : QStringLiteral("%CCYY-%MM-%DD %hh-%mm-%ss");
+	format = expandVariables(format);
+	if (format.isEmpty())
+		format = QStringLiteral("%CCYY-%MM-%DD %hh-%mm-%ss");
 
 	BPtr<char> generated =
 		os_generate_formatted_filename(ext.toUtf8().constData(), !noSpace, format.toUtf8().constData());
